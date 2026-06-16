@@ -1,7 +1,11 @@
 import type { Plugin } from "@opencode-ai/plugin"
 import axios from "axios"
 import dotenv from "dotenv"
+import { fileURLToPath } from "node:url"
+import { dirname, join } from "node:path"
 
+const pluginDir = dirname(fileURLToPath(import.meta.url))
+dotenv.config({ path: join(pluginDir, ".env") })
 dotenv.config()
 
 // --- Minimal inline types (not exported from @opencode-ai/plugin) ---

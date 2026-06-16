@@ -18,7 +18,9 @@ OpenCode ──→ wx-push 插件 ──→ 企业微信 API ──→ 微信插
 
 ## 安装
 
-### 一键安装
+### 交互式安装（推荐）
+
+安装过程会提示输入企业微信凭证，自动写入插件目录下的 `.env` 文件。
 
 ```bash
 # macOS / Linux
@@ -33,7 +35,7 @@ irm https://raw.githubusercontent.com/jesspig/opencode-wx-push/main/install.ps1 
 ```bash
 # 1. 复制插件文件
 mkdir -p ~/.config/opencode/plugins
-cp src/index.ts ~/.config/opencode/plugins/push.ts
+cp src/index.ts ~/.config/opencode/plugins/opencode-wx-push.ts
 
 # 2. 安装依赖
 cd ~/.config/opencode
@@ -71,7 +73,7 @@ cp .env.example .env
 | `WX_COOLDOWN_MS` | 完成通知冷却时间(ms)，默认 `60000` | ❌ |
 | `WX_PUSH_ENABLED` | 总开关，默认 `true` | ❌ |
 
-插件启动时自动从 `.env` 读取配置。
+插件启动时自动从插件目录下的 `.env` 或工作目录的 `.env` 读取配置。
 
 ## 从源码开发
 
