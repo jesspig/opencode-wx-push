@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/jesspig/opencode-wx-push/main}"
+REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/jesspig/opencode-wx-push/master}"
 PLUGIN_NAME="opencode-wx-push.ts"
 
 echo "=========================================="
@@ -33,9 +33,16 @@ echo ""
 echo "企业微信推送配置（直接回车跳过，后续可修改）"
 echo ""
 
+echo "   CorpID: 我的企业 → 企业信息 → 企业ID"
 read -rp "企业 CorpID [WX_CORP_ID]: " WX_CORP_ID
-read -rp "应用 Secret [WX_CORP_SECRET]: " WX_CORP_SECRET
+echo ""
+
+echo "   AgentId: 应用管理 → 自建应用 → 点进应用"
 read -rp "应用 AgentId [WX_AGENT_ID]: " WX_AGENT_ID
+echo ""
+
+echo "   Secret:  应用管理 → 自建应用 → 点进应用"
+read -rp "应用 Secret [WX_CORP_SECRET]: " WX_CORP_SECRET
 read -rp "接收成员 UserID，默认 @all: " WX_TO_USER
 WX_TO_USER="${WX_TO_USER:-@all}"
 

@@ -2,7 +2,7 @@ param()
 
 $ErrorActionPreference = "Stop"
 
-$RepoRaw = "https://raw.githubusercontent.com/jesspig/opencode-wx-push/main"
+$RepoRaw = "https://raw.githubusercontent.com/jesspig/opencode-wx-push/master"
 $PluginName = "opencode-wx-push.ts"
 
 Write-Host "==========================================" -ForegroundColor Cyan
@@ -32,9 +32,16 @@ Write-Host ""
 Write-Host "企业微信推送配置（直接回车跳过，后续可修改）" -ForegroundColor Yellow
 Write-Host ""
 
-$WX_CORP_ID = Read-Host "企业 CorpID [WX_CORP_ID]"
-$WX_CORP_SECRET = Read-Host "应用 Secret [WX_CORP_SECRET]"
-$WX_AGENT_ID = Read-Host "应用 AgentId [WX_AGENT_ID]"
+Write-Host "   CorpID: 我的企业 → 企业信息 → 企业ID" -ForegroundColor DarkGray
+$WX_CORP_ID = if ($env:WX_CORP_ID) { $env:WX_CORP_ID } else { Read-Host "企业 CorpID [WX_CORP_ID]" }
+Write-Host ""
+
+Write-Host "   AgentId: 应用管理 → 自建应用 → 点进应用" -ForegroundColor DarkGray
+$WX_AGENT_ID = if ($env:WX_AGENT_ID) { $env:WX_AGENT_ID } else { Read-Host "应用 AgentId [WX_AGENT_ID]" }
+Write-Host ""
+
+Write-Host "   Secret:   应用管理 → 自建应用 → 点进应用" -ForegroundColor DarkGray
+$WX_CORP_SECRET = if ($env:WX_CORP_SECRET) { $env:WX_CORP_SECRET } else { Read-Host "应用 Secret [WX_CORP_SECRET]" }
 $WX_TO_USER = Read-Host "接收成员 UserID，默认 @all"
 if (-not $WX_TO_USER) { $WX_TO_USER = "@all" }
 

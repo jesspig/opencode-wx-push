@@ -24,10 +24,10 @@ OpenCode ──→ wx-push 插件 ──→ 企业微信 API ──→ 微信插
 
 ```bash
 # macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/jesspig/opencode-wx-push/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/jesspig/opencode-wx-push/master/install.sh | bash
 
 # Windows PowerShell
-irm https://raw.githubusercontent.com/jesspig/opencode-wx-push/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/jesspig/opencode-wx-push/master/install.ps1 | iex
 ```
 
 ### 手动安装
