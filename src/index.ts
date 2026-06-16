@@ -1,18 +1,24 @@
 import type { Plugin } from "@opencode-ai/plugin"
-import axios from "axios"
 import dotenv from "dotenv"
+import WebSocket from "ws"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
+import { randomUUID } from "node:crypto"
 
 const pluginDir = dirname(fileURLToPath(import.meta.url))
-dotenv.config({ path: join(pluginDir, ".env") })
+dotenv.config({ path: join(pluginDir, "..", ".env") })
 dotenv.config()
 
 // --- Minimal inline types (not exported from @opencode-ai/plugin) ---
 
+type SessionStatus =
+  | { type: "idle" }
+  | { type: "busy" }
+  | { type: "retry"; attempt: number; message: string; next: number }
+
 interface SessionStatusEvent {
   type: "session.status"
-  properties: { sessionID: string; status: string }
+  properties: { sessionID: string; status: SessionStatus }
 }
 
 interface PermissionEvent {
@@ -30,74 +36,164 @@ interface PermissionEvent {
 // --- Config ---
 
 interface Config {
-  corpId: string
-  corpSecret: string
-  agentId: number
+  botId: string
+  botSecret: string
   toUser: string
   enabled: boolean
   cooldownMs: number
 }
 
 function loadConfig(): Config | null {
-  const corpId = process.env.WX_CORP_ID
-  const corpSecret = process.env.WX_CORP_SECRET
-  const agentId = process.env.WX_AGENT_ID
-  if (!corpId || !corpSecret || !agentId) return null
+  const botId = process.env.WX_BOT_ID
+  const botSecret = process.env.WX_BOT_SECRET
+  if (!botId || !botSecret) return null
   return {
-    corpId,
-    corpSecret,
-    agentId: Number(agentId),
-    toUser: process.env.WX_TO_USER || "@all",
+    botId,
+    botSecret,
+    toUser: process.env.WX_TO_USER || "me",
     enabled: process.env.WX_PUSH_ENABLED !== "false",
     cooldownMs: Number(process.env.WX_COOLDOWN_MS) || 60000,
   }
 }
 
-// --- WeCom API ---
+// --- WebSocket Bot Client ---
 
-interface TokenCache {
-  token: string
-  expiresAt: number
-}
+class WxBotClient {
+  private ws: WebSocket | null = null
+  private config: Config
+  private authenticated = false
+  private closed = false
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private messageQueue: Array<{ chatid: string; body: unknown }> = []
+  private retryCount = 0
+  private connectResolve: (() => void) | null = null
+  private connectTimer: ReturnType<typeof setTimeout> | null = null
 
-let tokenCache: TokenCache | null = null
-
-async function getAccessToken(config: Config): Promise<string> {
-  if (tokenCache && Date.now() < tokenCache.expiresAt - 300_000) {
-    return tokenCache.token
+  constructor(config: Config) {
+    this.config = config
   }
-  const res = await axios.get("https://qyapi.weixin.qq.com/cgi-bin/gettoken", {
-    params: { corpid: config.corpId, corpsecret: config.corpSecret },
-  })
-  if (res.data.errcode) {
-    throw new Error(`gettoken 失败: ${res.data.errmsg}`)
-  }
-  tokenCache = {
-    token: res.data.access_token,
-    expiresAt: Date.now() + res.data.expires_in * 1000,
-  }
-  return res.data.access_token
-}
 
-async function sendMessage(config: Config, content: string, msgtype: "text" | "markdown" = "markdown") {
-  if (!config.enabled) return
-  try {
-    const token = await getAccessToken(config)
-    const res = await axios.post(
-      `https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${token}`,
-      {
-        touser: config.toUser,
-        msgtype,
-        agentid: config.agentId,
-        safe: 0,
-        [msgtype]: { content },
-      },
-    )
-    if (res.data.errcode) {
-      console.error(`[wx-push] 推送失败 errcode=${res.data.errcode} errmsg=${res.data.errmsg}`)
+  connect(): void {
+    this.closed = false
+    this.ws = new WebSocket("wss://openws.work.weixin.qq.com")
+
+    this.ws.on("open", () => {
+      this.send({
+        cmd: "aibot_subscribe",
+        headers: { req_id: randomUUID() },
+        body: {
+          bot_id: this.config.botId,
+          secret: this.config.botSecret,
+        },
+      })
+    })
+
+    this.ws.on("message", (data, isBinary) => {
+      let text: string
+      if (data instanceof Buffer) {
+        text = data.toString()
+      } else if (data instanceof ArrayBuffer) {
+        text = new TextDecoder().decode(data)
+      } else if (Array.isArray(data)) {
+        text = Buffer.concat(data).toString()
+      } else {
+        text = String(data)
+      }
+      if (text === "pong") return
+
+      try {
+        const msg = JSON.parse(text)
+        if (msg.errcode === 0) {
+          if (!this.authenticated) {
+            this.authenticated = true
+            this.retryCount = 0
+            this.startHeartbeat()
+            for (const q of this.messageQueue) {
+              this.sendMsg(q.chatid, q.body)
+            }
+            this.messageQueue = []
+            if (this.connectResolve) this.connectResolve()
+          }
+        } else {
+          console.error(`[wx-push] WS 错误: ${JSON.stringify(msg)}`)
+        }
+      } catch (e) {
+        console.error(`[wx-push] WS 消息解析失败: ${text.substring(0, 200)}`, e)
+      }
+    })
+
+    this.ws.on("close", () => {
+      this.authenticated = false
+      this.stopHeartbeat()
+      if (!this.closed) this.scheduleReconnect()
+    })
+
+    this.ws.on("error", (err) => {
+      console.error(`[wx-push] WS 连接错误: ${err.message}`)
+    })
+
+    this.connectTimer = setTimeout(() => {
+      if (!this.authenticated && this.connectResolve) this.connectResolve()
+    }, 8000)
+  }
+
+  async waitReady(): Promise<void> {
+    if (this.authenticated) return
+    return new Promise((resolve) => {
+      this.connectResolve = resolve
+    })
+  }
+
+  private send(data: unknown): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(data))
     }
-  } catch (err: any) {
-    console.error(`[wx-push] 推送异常: ${err?.message ?? err}`)
+  }
+
+  private sendMsg(chatid: string, body: unknown): void {
+    this.send({
+      cmd: "aibot_send_msg",
+      headers: { req_id: randomUUID() },
+      body: { chatid, chat_type: 1, ...(body as Record<string, unknown>) },
+    })
+  }
+
+  async sendMessage(chatid: string, body: unknown): Promise<void> {
+    if (!this.authenticated) {
+      this.messageQueue.push({ chatid, body })
+      return
+    }
+    this.sendMsg(chatid, body)
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat()
+    this.heartbeatTimer = setInterval(() => {
+      if (this.ws?.readyState === WebSocket.OPEN) this.ws.send("ping")
+    }, 30000)
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+  }
+
+  private scheduleReconnect(): void {
+    const delay = Math.min(1000 * 2 ** this.retryCount, 30000)
+    this.retryCount++
+    console.log(`[wx-push] ${delay}ms 后重连...`)
+    this.reconnectTimer = setTimeout(() => this.connect(), delay)
+  }
+
+  disconnect(): void {
+    this.closed = true
+    this.stopHeartbeat()
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    if (this.connectTimer) clearTimeout(this.connectTimer)
+    this.ws?.close()
   }
 }
 
@@ -105,13 +201,13 @@ async function sendMessage(config: Config, content: string, msgtype: "text" | "m
 
 interface ToolRecord {
   tool: string
-  args: any
+  args: unknown
   title: string
   time: number
 }
 
 interface SessionState {
-  status: string
+  status: SessionStatus
   activities: ToolRecord[]
   notifiedAt: number
 }
@@ -121,7 +217,7 @@ const sessions = new Map<string, SessionState>()
 function sessionState(id: string): SessionState {
   let s = sessions.get(id)
   if (!s) {
-    s = { status: "idle", activities: [], notifiedAt: 0 }
+    s = { status: { type: "idle" }, activities: [], notifiedAt: 0 }
     sessions.set(id, s)
   }
   return s
@@ -131,8 +227,8 @@ function summaryLines(activities: ToolRecord[]): string[] {
   if (!activities.length) return []
   const lines: string[] = []
   for (const a of activities) {
-    const fp = a.args?.filePath
-    const cmd = a.args?.command
+    const fp = (a.args as Record<string, unknown>)?.filePath
+    const cmd = (a.args as Record<string, unknown>)?.command
     if (fp) {
       lines.push(`- 编辑 \`${fp}\``)
     } else if (cmd) {
@@ -150,14 +246,30 @@ function summaryLines(activities: ToolRecord[]): string[] {
 export const WxPushPlugin: Plugin = async () => {
   const config = loadConfig()
   if (!config) {
-    console.warn("[wx-push] 环境变量 WX_CORP_ID / WX_CORP_SECRET / WX_AGENT_ID 未设置，插件跳过")
+    console.warn("[wx-push] 环境变量 WX_BOT_ID / WX_BOT_SECRET 未设置，插件跳过")
     return {}
   }
 
-  console.log("[wx-push] 企业微信推送插件已加载")
+  console.log("[wx-push] 企业微信智能机器人推送插件已加载")
+
+  const cfg: Config = config
+  const client = new WxBotClient(cfg)
+
+  // Start connection (non-blocking)
+  client.connect()
+
+  function send(content: string) {
+    if (!cfg.enabled) return
+    client.sendMessage(cfg.toUser, {
+      msgtype: "markdown",
+      markdown: { content },
+    }).catch((err: unknown) => {
+      console.error(`[wx-push] 推送失败: ${(err as Error)?.message ?? err}`)
+    })
+  }
 
   return {
-    "permission.ask": async (input, output) => {
+    "permission.ask": async (input) => {
       const p = input as unknown as PermissionEvent
       const content = [
         `**🔑 OpenCode 需要你确认权限**`,
@@ -168,8 +280,7 @@ export const WxPushPlugin: Plugin = async () => {
         ``,
         `请在终端中操作确认。`,
       ].join("\n")
-
-      await sendMessage(config, content)
+      send(content)
     },
 
     event: async (input) => {
@@ -182,18 +293,16 @@ export const WxPushPlugin: Plugin = async () => {
       const prev = state.status
       state.status = status
 
-      if (prev === "busy" && status === "idle") {
+      if (prev?.type === "busy" && status?.type === "idle") {
         const now = Date.now()
-        if (now - state.notifiedAt < config.cooldownMs) return
+        if (now - state.notifiedAt < cfg.cooldownMs) return
         state.notifiedAt = now
 
         const items = summaryLines(state.activities)
         const lines: string[] = [`**✅ OpenCode 任务完成**`]
-        if (items.length) {
-          lines.push("", "📝 **操作摘要**:", ...items)
-        }
+        if (items.length) lines.push("", "📝 **操作摘要**:", ...items)
         lines.push("", `> 会话 #${sessionID.substring(0, 8)}`)
-        await sendMessage(config, lines.join("\n"))
+        send(lines.join("\n"))
         state.activities = []
       }
     },
