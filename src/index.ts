@@ -4,6 +4,7 @@ import WebSocket from "ws"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { randomUUID } from "node:crypto"
+import { readFileSync, writeFileSync, existsSync } from "node:fs"
 
 const pluginDir = dirname(fileURLToPath(import.meta.url))
 dotenv.config({ path: join(pluginDir, "..", ".env") })
@@ -69,9 +70,13 @@ class WxBotClient {
   private retryCount = 0
   private connectResolve: (() => void) | null = null
   private connectTimer: ReturnType<typeof setTimeout> | null = null
+  private targetUser = ""
+  private onUserMessage: ((userid: string) => void) | null = null
 
-  constructor(config: Config) {
+  constructor(config: Config, initialUser = "", onUserMessage?: (userid: string) => void) {
     this.config = config
+    this.targetUser = initialUser
+    this.onUserMessage = onUserMessage ?? null
   }
 
   connect(): void {
@@ -109,11 +114,15 @@ class WxBotClient {
             this.authenticated = true
             this.retryCount = 0
             this.startHeartbeat()
-            for (const q of this.messageQueue) {
-              this.sendMsg(q.chatid, q.body)
-            }
-            this.messageQueue = []
+            if (this.targetUser) this.flushQueue()
             if (this.connectResolve) this.connectResolve()
+          }
+        } else if (msg.cmd === "aibot_msg_callback") {
+          const userid = msg.body?.from?.userid
+          if (userid) {
+            this.targetUser = userid
+            this.onUserMessage?.(userid)
+            this.flushQueue()
           }
         } else {
           console.error(`[wx-push] WS 错误: ${JSON.stringify(msg)}`)
@@ -160,11 +169,20 @@ class WxBotClient {
   }
 
   async sendMessage(chatid: string, body: unknown): Promise<void> {
+    const target = chatid || this.targetUser
+    if (!target) return
     if (!this.authenticated) {
-      this.messageQueue.push({ chatid, body })
+      this.messageQueue.push({ chatid: target, body })
       return
     }
-    this.sendMsg(chatid, body)
+    this.sendMsg(target, body)
+  }
+
+  private flushQueue(): void {
+    for (const q of this.messageQueue) {
+      this.sendMsg(q.chatid, q.body)
+    }
+    this.messageQueue = []
   }
 
   private startHeartbeat(): void {
@@ -253,14 +271,28 @@ export const WxPushPlugin: Plugin = async () => {
   console.log("[wx-push] 企业微信智能机器人推送插件已加载")
 
   const cfg: Config = config
-  const client = new WxBotClient(cfg)
+  const configRoot = join(pluginDir, "..")
+  const userFile = join(configRoot, ".wx-push-user")
+
+  // Load persisted userid if not explicitly configured
+  let autoUser = ""
+  if (!cfg.toUser || cfg.toUser === "me") {
+    try {
+      if (existsSync(userFile)) autoUser = readFileSync(userFile, "utf-8").trim()
+    } catch { /* ignore */ }
+  }
+
+  const client = new WxBotClient(cfg, autoUser || cfg.toUser, (userid) => {
+    try { writeFileSync(userFile, userid, "utf-8") } catch { /* ignore */ }
+    console.log(`[wx-push] 已自动识别用户: ${userid}`)
+  })
 
   // Start connection (non-blocking)
   client.connect()
 
   function send(content: string) {
     if (!cfg.enabled) return
-    client.sendMessage(cfg.toUser, {
+    client.sendMessage("", {
       msgtype: "markdown",
       markdown: { content },
     }).catch((err: unknown) => {
