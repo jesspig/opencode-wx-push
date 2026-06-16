@@ -26,24 +26,19 @@ if ($scope -eq "2") {
 }
 
 $PluginsDir = Join-Path $ConfigDir "plugins"
+$EnvFile = Join-Path $ConfigDir ".env"
 
 # ---- Interactive config ----
 Write-Host ""
-Write-Host "企业微信推送配置（直接回车跳过，后续可修改）" -ForegroundColor Yellow
+Write-Host "企业微信智能机器人推送配置（直接回车跳过，后续可修改）" -ForegroundColor Yellow
+Write-Host ""
+Write-Host "  在企业微信管理后台 → 智能机器人 → API模式 → 长连接 获取" -ForegroundColor DarkGray
 Write-Host ""
 
-Write-Host "   CorpID: 我的企业 → 企业信息 → 企业ID" -ForegroundColor DarkGray
-$WX_CORP_ID = if ($env:WX_CORP_ID) { $env:WX_CORP_ID } else { Read-Host "企业 CorpID [WX_CORP_ID]" }
-Write-Host ""
-
-Write-Host "   AgentId: 应用管理 → 自建应用 → 点进应用" -ForegroundColor DarkGray
-$WX_AGENT_ID = if ($env:WX_AGENT_ID) { $env:WX_AGENT_ID } else { Read-Host "应用 AgentId [WX_AGENT_ID]" }
-Write-Host ""
-
-Write-Host "   Secret:   应用管理 → 自建应用 → 点进应用" -ForegroundColor DarkGray
-$WX_CORP_SECRET = if ($env:WX_CORP_SECRET) { $env:WX_CORP_SECRET } else { Read-Host "应用 Secret [WX_CORP_SECRET]" }
-$WX_TO_USER = Read-Host "接收成员 UserID，默认 @all"
-if (-not $WX_TO_USER) { $WX_TO_USER = "@all" }
+$WX_BOT_ID = Read-Host "BotID [WX_BOT_ID]"
+$WX_BOT_SECRET = Read-Host "BotSecret [WX_BOT_SECRET]"
+$WX_TO_USER = Read-Host "接收成员 UserID（需先给机器人发过消息，默认当前用户名）"
+if (-not $WX_TO_USER) { $WX_TO_USER = $env:USERNAME }
 
 # ---- Install ----
 Write-Host ""
@@ -55,21 +50,28 @@ $PluginPath = Join-Path $PluginsDir $PluginName
 Invoke-WebRequest -Uri "$RepoRaw/src/index.ts" -OutFile $PluginPath
 Write-Host "    插件文件: $PluginPath"
 
-Write-Host "==> 写入配置..." -ForegroundColor Cyan
-$EnvPath = Join-Path $PluginsDir ".env"
-@"
-WX_CORP_ID=$WX_CORP_ID
-WX_CORP_SECRET=$WX_CORP_SECRET
-WX_AGENT_ID=$WX_AGENT_ID
-WX_TO_USER=$WX_TO_USER
-WX_COOLDOWN_MS=60000
-WX_PUSH_ENABLED=true
-"@ | Set-Content $EnvPath -Encoding UTF8
-Write-Host "    配置文件: $EnvPath"
+Write-Host "==> 写入配置 ($EnvFile)..." -ForegroundColor Cyan
+
+# Merge: keep non-managed lines, replace managed vars
+$ManagedVars = @("WX_BOT_ID", "WX_BOT_SECRET", "WX_TO_USER", "WX_COOLDOWN_MS", "WX_PUSH_ENABLED")
+$Lines = if (Test-Path $EnvFile) { Get-Content $EnvFile } else { @() }
+$Lines = $Lines | Where-Object {
+  $key = ($_ -split '=', 2)[0].Trim()
+  $key -notin $ManagedVars -and $_ -ne ""
+}
+$NewLines = @()
+if ($WX_BOT_ID)     { $NewLines += "WX_BOT_ID=$WX_BOT_ID" }
+if ($WX_BOT_SECRET) { $NewLines += "WX_BOT_SECRET=$WX_BOT_SECRET" }
+$NewLines += "WX_TO_USER=$WX_TO_USER"
+$NewLines += "WX_COOLDOWN_MS=60000"
+$NewLines += "WX_PUSH_ENABLED=true"
+($Lines + $NewLines) | Set-Content $EnvFile -Encoding UTF8
+
+Write-Host "    配置文件: $EnvFile"
 
 Write-Host "==> 检查依赖..." -ForegroundColor Cyan
 $PkgPath = Join-Path $ConfigDir "package.json"
-$DepsToAdd = @{ axios = "^1.18.0"; dotenv = "^17.4.2" }
+$DepsToAdd = @{ ws = "^8.18.2"; dotenv = "^17.4.2" }
 $NeedsInstall = $false
 
 if (-not (Test-Path $PkgPath)) {
@@ -87,17 +89,17 @@ foreach ($dep in $DepsToAdd.Keys) {
 }
 if ($NeedsInstall) {
   $Pkg | ConvertTo-Json -Depth 10 | Set-Content $PkgPath -Encoding UTF8
-  Write-Host "==> 安装依赖 (axios, dotenv)..." -ForegroundColor Cyan
+  Write-Host "==> 安装依赖 (ws, dotenv)..." -ForegroundColor Cyan
   Push-Location $ConfigDir
   try {
     if (Get-Command bun -ErrorAction SilentlyContinue) {
-      bun add axios dotenv
+      bun add ws dotenv
     }
     elseif (Get-Command npm -ErrorAction SilentlyContinue) {
-      npm install axios dotenv
+      npm install ws dotenv
     }
     else {
-      Write-Host "⚠️  未找到 bun 或 npm，请手动安装依赖: cd $ConfigDir; npm install axios dotenv" -ForegroundColor Yellow
+      Write-Host "⚠️  未找到 bun 或 npm，请手动安装依赖: cd $ConfigDir; npm install ws dotenv" -ForegroundColor Yellow
     }
   }
   finally {
@@ -111,5 +113,7 @@ else {
 Write-Host ""
 Write-Host "  ✅ 安装完成！" -ForegroundColor Green
 Write-Host "     插件文件: $PluginPath"
-Write-Host "     配置文件: $EnvPath"
-Write-Host "     重启 opencode 后生效。"
+Write-Host "     配置文件: $EnvFile"
+Write-Host ""
+Write-Host "  ⚠️  使用前需先在微信中给智能机器人发一条消息，之后即可接收推送" -ForegroundColor Yellow
+Write-Host "     重启 opencode 后生效。" -ForegroundColor Gray
