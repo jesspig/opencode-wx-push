@@ -7,12 +7,13 @@
   },
   "dependencies": {
     "@opencode-ai/plugin": "latest",
-    "axios": "^1.18.0",
-    "dotenv": "^17.4.2"
+    "dotenv": "^17.4.2",
+    "ws": "^8.18.2"
   },
   "devDependencies": {
     "@opencode-ai/sdk": "^1.17.7",
     "@types/node": "^25.9.3",
+    "@types/ws": "^8.18.1",
     "typescript": "^6.0.3"
   }
 }
